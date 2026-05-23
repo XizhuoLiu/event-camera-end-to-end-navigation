@@ -1,0 +1,54 @@
+cd /ws/rl_nav
+mkdir -p videos/aws_overhead55
+cd videos/aws_overhead55
+
+ros2 bag record /debug/overhead/overhead/image_raw
+
+
+cd /ws/rl_nav/videos
+
+python3 bag_to_worldcam_video.py \
+  --bag /ws/rl_nav/videos/aws_overhead55/rosbag2_2026_02_25-11_50_40 \
+  --topic /debug/overhead/overhead/image_raw \
+  --out aws_overhead55.mp4 \
+  --fps 30
+
+/home/liu/rl_nav/videos/aws_overhead51/rosbag2_2026_02_24-23_19_12/rosbag2_2026_02_24-23_19_12_0.db3
+/home/liu/rl_nav/videos/aws_overhead55/rosbag2_2026_02_25-11_50_40/rosbag2_2026_02_25-11_50_40_0.db3
+
+
+
+
+
+cd /ws/rl_nav
+mkdir -p videos/aws_robot_rgb2
+cd videos/aws_robot_rgb2
+
+ros2 bag record /mini_bot/rgb/image_raw
+
+cd /ws/rl_nav/videos
+
+python3 bag_to_worldcam_video.py \
+  --bag /ws/rl_nav/videos/aws_robot_rgb2/rosbag2_2026_01_26-12_00_21 \
+  --topic /mini_bot/rgb/image_raw \
+  --out aws_robot_rgb2.mp4 \
+  --fps 15
+
+/home/liu/rl_nav/videos/aws_robot_rgb2/rosbag2_2026_01_26-12_00_21/rosbag2_2026_01_26-12_00_21_0.db3
+
+cd /ws/rl_nav
+mkdir -p videos/aws_event_2
+cd videos/aws_event_2
+
+ros2 bag record -o bag_event /mini_bot/event_frame
+
+cd /ws/rl_nav/videos
+
+python3 bag_to_worldcam_video.py \
+  --bag /ws/rl_nav/videos/aws_event_2/bag_event \
+  --topic /mini_bot/event_frame \
+  --out aws_event_2.mp4 \
+  --fps 15
+
+/home/liu/rl_nav/videos/aws_event_1/bag_event/bag_event_0.db3
+/home/liu/rl_nav/videos/aws_event_2/bag_event/bag_event_0.db3

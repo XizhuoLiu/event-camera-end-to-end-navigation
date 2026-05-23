@@ -1,0 +1,43 @@
+在 ess-cutler 服务器上（不是容器里）执行：
+
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' arena-dev-rl-dvs
+
+
+正常会吐一个类似这样的 IP：
+
+172.17.0.2
+
+
+记住这个地址，下面我用它来举例（你要用你自己看到的那串）。
+
+2️⃣ 从你自己电脑打 SSH 隧道到容器里的 6006
+
+在你 本地电脑（不是 ess-cutler，也不是容器）开一个终端，执行：
+
+推荐方式（最稳定）：PowerShell
+
+按 Win + R
+
+输入：powershell
+
+回车
+
+
+ssh -L 6006:172.17.0.2:6006 liu@ess-cutler
+
+
+liu@ess-cutler：就是你平时 ssh 上服务器用的那个账号和主机
+
+6006:172.17.0.2:6006 的意思是：
+
+把你本地的 localhost:6006
+
+转发到服务器上的 容器 IP 172.17.0.2:6006（TensorBoard 正在监听的地方）
+
+这条 SSH 连上以后先不要关，一直开着。
+
+3️⃣ 本地浏览器里访问 TensorBoard
+
+然后在你电脑的浏览器里打开：
+
+http://localhost:6006

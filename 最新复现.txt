@@ -1,0 +1,309 @@
+下面是截至目前的完整阶段性总结与“从零开始可复制复现模板”。内容严格围绕你当前环境（Gazebo classic 11 + ROS2 Humble + /ws/rl_nav 工程）与我们已验证的现象：/model_states 已可发布、cmd_vel 发布链路已通、但 episode 频繁 reset 导致位姿跳变与监控项（dist/progress）难以解读。
+
+1) 工作背景
+
+你在 Gazebo classic 中训练一个差速小车 mini_bot 进行导航。训练环境（SB3 env）通过 ROS2：
+
+向 /mini_bot/cmd_vel 发布速度指令（geometry_msgs/Twist）
+
+从 odom/真值来源获取位姿，用于奖励、进度、成功判据、stuck 判定
+
+读取相机/事件帧话题作为观测（--img_topic /mini_bot/event_frame）
+
+最初你刻意设计 odom 与 ground-truth 分离，避免两个坐标混在一起造成“虚假成功”，这是正确的架构目标。
+
+2) 目前已经解决/打通的关键点
+2.1 控制链路已打通
+
+你已确认：
+
+/mini_bot/cmd_vel 有 Publisher（sb3_rgb_env_*）
+
+gazebo_ros_diff_drive 在 /mini_bot namespace 下订阅 /mini_bot/cmd_vel
+
+ros2 topic hz /mini_bot/cmd_vel 显示有持续发布（尽管存在 reset 阶段的长空窗）
+
+这意味着“训练时车完全不动”不再是 topic 对不上或 publisher 不存在导致的。
+
+2.2 world 真值来源已打通：/model_states 可发布
+
+你通过 world plugin 成功让 Gazebo 发布 /model_states（约 99Hz）。这是之前长期卡住的根因修复：之前缺状态发布插件导致没有 model_states、也没有 get_entity_state service。
+
+3) 当前待解决的核心问题（你下一步改代码前需要明确的）
+3.1 Episode 频繁 reset/teleport，导致 pose 跳变
+
+你观测到：
+
+wheel odom 和 GT odom 都会在短时间内“跳回 spawn 附近”
+
+这不是同步问题，而是 episode 结束触发 reset/teleport（stuck/timeout）导致的
+
+后果：
+
+monitor 中 dist/progress 看起来“卡在 1.2~1.3”或与位姿不一致
+
+调试时很难用单次采样判断是否真实运动或是否朝目标移动
+
+3.2 stuck 判定过于敏感或缺少 reset 缓冲期
+
+大量 trunc_reason=stuck，说明“运动还没形成有效 progress”就被判定失败 → reset → 进一步造成频繁跳变。
+
+3.3 cmd_vel 发布频率与控制闭环不稳定（节流/阻塞导致长空窗）
+
+你希望 25Hz，但 ros2 topic hz /mini_bot/cmd_vel 仍出现低平均频率与 5~6 秒空窗，通常来自：
+
+reset/等待 pose ready 阻塞
+
+或 env 循环本身 step 频率低于预期
+
+4) 已踩过的坑与后续必须注意事项
+坑 A：把 libgazebo_ros_state.so 用 gzserver -s 加载
+
+会报：
+
+“incorrect plugin type”
+原因：它不是 system plugin，应作为 world plugin 写入 world 文件加载。
+
+注意事项：只要你已经在 world 文件里插入 <plugin ... filename="libgazebo_ros_state.so"/>，就不要再 -s libgazebo_ros_state.so。
+
+坑 B：误以为 “topic list 没看到” 就等于没发布
+
+你曾出现 grep 正则不含开头 / 导致假阴性。正确判断方式：
+
+ros2 topic hz <topic>
+
+ros2 topic info -v <topic>
+
+坑 C：ros2 topic echo -n 1 参数不兼容
+
+在你环境里 -n 不支持。请用：
+
+--once 或 --num-messages 1
+
+坑 D：GT 与 odom 混用导致虚假成功风险
+
+绝对不建议把 --gt_odom_topic 指向 /mini_bot/odom（你的 /mini_bot/odom 可能存在多个 publisher）。正确做法是：
+
+odom_topic 用于里程计/观测（可接受漂移）
+
+gt_odom_topic 用于成功判据（world 真值）
+
+坑 E：复制命令时把提示符一起复制进去
+
+你出现过：
+
+bash: root@...:/ws#: No such file or directory
+原因：把 root@...:/ws# 当成了命令一部分。复制时只复制命令本体。
+
+5) 接下来可能需要改进的点（按优先级）
+
+降低 reset 频率
+
+调大 stuck_patience_steps
+
+调大 timeout_steps
+
+在 env 中加入 reset grace steps：reset 后前 N 步不触发 stuck
+
+让 dist/progress 与真实位姿严格对齐
+
+训练日志在 episode 开始时打印 spawn/goal
+
+打印 dist 计算使用的 pose（GT vs odom）与 goal 值，避免“看起来不匹配”
+
+控制发布频率更稳定
+
+若 step 频率低，25Hz 节流无意义；应先稳定 env step 周期
+
+reset/等待 pose ready 的阻塞逻辑要优化（避免长空窗）
+
+治理 /mini_bot/odom 多 publisher（中长期）
+
+当前不是首要阻塞点，但会污染调试与里程计语义
+
+6) 从零开始的完整复现指令模板（杀掉 → 重启 → world → spawn → 验证 → 训练 → 录制视频）
+
+以下按“终端 A/B/C/D/E/F/G”组织，你可直接照抄执行。关键环境变量保持与你现状一致。
+
+6.1 终端 A：彻底杀掉并清理
+pkill -9 gzserver 2>/dev/null || true
+pkill -9 gzclient 2>/dev/null || true
+pkill -9 gazebo   2>/dev/null || true
+pkill -9 Xvfb     2>/dev/null || true
+rm -f /tmp/.X99-lock 2>/dev/null || true
+rm -f /tmp/gz.log 2>/dev/null || true
+
+6.2 终端 B：启动 Xvfb（headless 显示）
+Xvfb :99 -screen 0 1280x720x24 &
+export DISPLAY=:99
+sleep 1
+
+6.3 终端 C：启动 Gazebo world（注意：只加载 init+factory）
+
+前提：你已在 /ws/rl_nav/worlds/small_house_overhead.world 的 <world> 内加入：
+<plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so"/>
+
+cd /ws
+source /opt/ros/humble/setup.bash
+export ROS2_DISABLE_DAEMON=1
+export ROS_DOMAIN_ID=0
+export DISPLAY=:99
+
+export GAZEBO_PLUGIN_PATH=/opt/ros/humble/lib:/ws/dvs_ws/simple_dvs_plugin/build:${GAZEBO_PLUGIN_PATH:-}
+export GAZEBO_MODEL_PATH=/ws/third_party_worlds/aws-robomaker-small-house-world/models:${GAZEBO_MODEL_PATH:-}
+
+gzserver --verbose \
+  -s libgazebo_ros_init.so \
+  -s libgazebo_ros_factory.so \
+  /ws/rl_nav/worlds/small_house_overhead.world 2>&1 | tee /tmp/gz.log
+
+6.4 终端 D：spawn mini_bot（与你训练 spawn 保持一致）
+cd /ws
+source /opt/ros/humble/setup.bash
+export ROS2_DISABLE_DAEMON=1
+export ROS_DOMAIN_ID=0
+export DISPLAY=:99
+
+export GAZEBO_PLUGIN_PATH=/opt/ros/humble/lib:/ws/dvs_ws/simple_dvs_plugin/build:${GAZEBO_PLUGIN_PATH:-}
+export GAZEBO_MODEL_PATH=/ws/third_party_worlds/aws-robomaker-small-house-world/models:${GAZEBO_MODEL_PATH:-}
+
+ros2 run gazebo_ros spawn_entity.py \
+  -entity mini_bot \
+  -file /ws/rl_nav/mini_bot_rgb_dvs.fixed.sdf \
+  -x -4.2 -y -0.8 -z 0.05 -Y 0.0
+
+ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity "{name: 'mini_bot'}"
+
+
+1️⃣ 第一优先级：看 gzserver 的 单进程占用
+这是最关键的一条。
+
+top -p $(pgrep gzserver)
+
+
+1️⃣ 看 /model_states 是否还能收到 一条消息
+ros2 topic echo /model_states --once
+
+2️⃣ 查看发布频率（推荐）
+ros2 topic hz /model_states
+
+6.5 终端 E：启动后“必做验证”（不要跳过）
+(1) 确认 /model_states 发布
+ros2 topic hz /model_states
+
+(2) 确认底盘订阅 cmd_vel
+ros2 topic info -v /mini_bot/cmd_vel
+
+(3) 可选：确认 odom 发布
+ros2 topic info -v /mini_bot/odom
+
+6.6 终端 F：开始训练（建议先用稳定参数减少 reset）
+cd /ws/rl_nav
+python3 train_event_nav.py \
+  --tb_name debug_from_scratch \
+  --total_timesteps 500000 \
+  --n_envs 1 \
+  --spawn_x -1.9 --spawn_y -1.9 --spawn_yaw 0.0 --spawn_z 0.08 \
+  --goal_mode fixed --goal_x 4.7 --goal_y 0.7 \
+  --cmd_topic /mini_bot/cmd_vel \
+  --odom_topic /mini_bot/odom \
+  --gt_odom_topic /mini_bot/ground_truth/odom \
+  --img_topic /mini_bot/event_frame \
+  --reward_mode stage1 \
+  --k_progress 25.0 \
+  --reward_scale 1.0 \
+  --success_bonus 200.0 \
+  --success_radius 0.20 \
+  --timeout_steps 2000 \
+  --stuck_patience_steps 240 \
+  --stuck_check_interval 20 \
+  --teleport_on_reset \
+  --realtime \
+  --reset_grace_steps 120
+
+注：这里把 timeout/stuck 拉长是为了先稳定调试与观测，不让你每几秒就 reset。
+
+6.7 终端 G：训练中实时检查（确认“真正在动 + reset 是否频繁”）
+(1) cmd_vel 是否持续
+ros2 topic hz /mini_bot/cmd_vel
+
+(2) odom 位置是否平滑变化（不应频繁跳回 spawn）
+timeout 10 ros2 topic echo /mini_bot/odom --field pose.pose.position
+
+(3) 若你已有 GT 话题，查看 GT 是否也平滑（同样不应频繁跳回）
+timeout 10 ros2 topic echo /mini_bot/ground_truth/odom --field pose.pose.position
+
+2.2 赋予可执行权限（你的系统就是 /ws，不是 /mnt）
+cd /ws/rl_nav
+chmod +x run_watchdog.sh
+
+2.3 运行
+cd /ws/rl_nav
+./run_watchdog.sh
+
+
+
+
+
+# 1. source ROS2
+source /opt/ros/humble/setup.bash
+
+# 2. 确保 DISPLAY
+export DISPLAY=:99
+
+# 如果你不确定 Xvfb 是否已起
+pgrep Xvfb || Xvfb :99 -screen 0 1280x720x24 &
+
+# 3. 进入工程
+cd /ws/rl_nav
+
+# 5. 运行 watchdog
+cd /ws/rl_nav
+TB_NAME=run_2026_02_08_A ./run_watchdog.sh
+
+
+tmux new -s nav
+
+tmux attach -t nav
+
+TB_NAME=event_dyn TOTAL_TIMESTEPS=2500000 ./run_watchdog.sh
+
+
+tmux ls
+pkill -f run_watchdog.sh
+pkill -f train_event_nav.py
+--------------------------------------------------
+TB_NAME=rgb_static_seed3 \
+INPUT_MODE=rgb \
+IMG_TOPIC=/mini_bot/rgb/image_raw \
+SEED=3 \
+TOTAL_TIMESTEPS=1000000 \
+./run_watchdog.sh
+--------------------------------------------------
+TB_NAME=event_dyn \
+INPUT_MODE=event \
+IMG_TOPIC=/mini_bot/event_frame \
+EVENT_THR=0.15 \
+EVENT_DECAY=0.97 \
+TOTAL_TIMESTEPS=2000000 \
+./run_watchdog.sh
+
+
+TB_NAME=event_fixedgoal_seed3 \
+INPUT_MODE=event \
+IMG_TOPIC=/mini_bot/event_frame \
+EVENT_THR=0.15 \
+EVENT_DECAY=0.97 \
+SEED=3 \
+TOTAL_TIMESTEPS=1200000 \
+./run_watchdog.sh
+
+TB_NAME=event_static_seed3 \
+INPUT_MODE=event \
+IMG_TOPIC=/mini_bot/event_frame \
+EVENT_THR=0.15 \
+EVENT_DECAY=0.97 \
+SEED=3 \
+TOTAL_TIMESTEPS=800000 \
+./run_watchdog.sh
+

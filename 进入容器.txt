@@ -1,0 +1,11 @@
+# 先看容器是否在运行
+docker ps --format "table {{.Names}}\t{{.Status}}" | grep arena-dev-rl || docker ps -a | grep arena-dev-rl
+
+# 如果没在运行，启动它
+docker start arena-dev-rl  >/dev/null 2>&1
+
+# 进入交互 shell（纯 bash）
+docker exec -it arena-dev-rl bash
+docker exec -it arena-gz bash
+docker exec -it arena-dev-rl-dvs bash
+tensorboard --logdir /home/liu/src/rl_nav/logs/rgb --bind_all

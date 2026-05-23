@@ -1,0 +1,106 @@
+📄 文件二（精简版）
+Small House + DVS 导航 · 从零复现流程（精简版）
+0. 前置假设
+
+已在容器内
+
+ROS 2 Humble 已安装
+
+DVS 插件已编译完成
+
+1️⃣ 确认官方 world
+/ws/third_party_worlds/aws-robomaker-small-house-world/worlds/small_house.world
+
+2️⃣ 生成带顶视相机的新 world
+cp \
+/ws/third_party_worlds/aws-robomaker-small-house-world/worlds/small_house.world \
+/ws/rl_nav/worlds/small_house_overhead.world
+
+
+在 </world> 前追加：
+
+static overhead camera
+
+gazebo_ros_camera 插件
+
+namespace：/debug/overhead
+
+3️⃣ 启动 Gazebo（Docker + 无 GUI）
+# 清理
+pkill -9 gzserver gzclient gazebo Xvfb 2>/dev/null || true
+rm -f /tmp/.X99-lock || true
+
+# 虚拟显示
+Xvfb :99 -screen 0 1280x720x24 &
+export DISPLAY=:99
+
+# ROS + 插件
+source /opt/ros/humble/setup.bash
+export ROS2_DISABLE_DAEMON=1
+export GAZEBO_PLUGIN_PATH=/ws/dvs_ws/simple_dvs_plugin/build:$GAZEBO_PLUGIN_PATH
+export GAZEBO_MODEL_PATH=/ws/third_party_worlds/aws-robomaker-small-house-world/models:$GAZEBO_MODEL_PATH
+
+# 启动世界
+gzserver --verbose \
+  -s libgazebo_ros_init.so \
+  -s libgazebo_ros_factory.so \
+  /ws/rl_nav/worlds/small_house_overhead.world
+
+4️⃣ 插入机器人（RGB + DVS）
+ros2 run gazebo_ros spawn_entity.py \
+  -entity mini_bot \
+  -file /ws/rl_nav/mini_bot_rgb_dvs.fixed.sdf \
+  -x 0 -y 0 -z 0.05
+
+5️⃣ 验证话题
+ros2 topic list | grep -E "image|event"
+
+
+应至少包含：
+
+/mini_bot/event_frame
+
+/mini_bot/rgb/image_raw
+
+/debug/overhead/image_raw
+
+6️⃣ 可视化与录制（统一模板）
+# 录制
+ros2 bag record /debug/overhead/image_raw
+ros2 bag record /mini_bot/event_frame
+ros2 bag record /mini_bot/rgb/image_raw
+
+# 转 mp4
+python3 bag_to_worldcam_video.py \
+  --bag <rosbag_path> \
+  --topic /debug/overhead/image_raw \
+  --out overhead.mp4 \
+  --fps 30
+
+7️⃣ 当前可做的下一步
+
+固定 spawn / goal（world 坐标）
+
+短距离 sanity navigation
+
+reward 微调
+
+引入动态障碍（actor / ped）
+
+我做了哪些“去冗余但不丢信息”的处理
+
+合并重复段落
+
+多次出现的 world 选择结论 → 统一成一套逻辑
+
+删除“操作细节重复但结论相同”的段落
+
+保留所有关键决策动机
+
+为什么试这个环境
+
+为什么放弃
+
+DVS plugin / GAZEBO_PLUGIN_PATH 明确写入最终流程
+
+复现流程只保留“现在真正用得上的那一条”
